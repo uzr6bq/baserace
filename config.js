@@ -1,7 +1,7 @@
-// Paste your Supabase project's URL and anon (public) key here.
-// Supabase dashboard > Project Settings > API.
-// Leave them empty to run BaseRace on a single phone with no sharing.
+// Supabase project for live sharing between phones.
+// These are public keys (safe in a public repo); access is limited by the
+// row level security policies in supabase_setup.sql.
 window.BASERACE_CONFIG = {
-  supabaseUrl: '',
-  supabaseAnonKey: '',
+  supabaseUrl: 'https://grzokueshmxmszikgmtc.supabase.co',
+  supabaseAnonKey: 'sb_publishable_Eul4o4XHhu5tt16yQuwz_w_oryBm733',
 };
