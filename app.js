@@ -1,0 +1,508 @@
+import { makeSync, newId } from './sync.js';
+import { deriveRace, teamForBase, fmt, resultRows, toCsv, BASES } from './race.js';
+
+const cfg = window.BASERACE_CONFIG || {};
+const sync = makeSync(cfg);
+const $app = document.getElementById('app');
+
+const ROLES = {
+  home: { base: 0, label: 'Home plate judge' },
+  second: { base: 1, label: '2nd base judge' },
+  board: { base: null, label: 'Scoreboard only' },
+};
+
+const S = {
+  screen: 'home',      // home | setup | join | role | race
+  code: null,
+  role: null,
+  events: [],
+  race: null,
+  sheet: null,          // open bottom sheet name
+  editing: false,
+  lastTap: 0,
+  savedHeats: new Set(),
+};
+
+// ---------- helpers ----------
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'dataset') Object.assign(el.dataset, v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { localStorage.setItem(k, JSON.stringify(v)); },
+};
+function buzz(ms = 40) { try { navigator.vibrate && navigator.vibrate(ms); } catch {} }
+function makeCode() {
+  const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  let s = '';
+  const r = crypto.getRandomValues(new Uint8Array(4));
+  for (const b of r) s += A[b % A.length];
+  return s;
+}
+function raceLink(code, role) {
+  const u = new URL(location.href);
+  u.search = '';
+  u.hash = '';
+  u.searchParams.set('race', code);
+  if (role) u.searchParams.set('role', role);
+  return u.toString();
+}
+function rememberRace(code, title) {
+  const list = store.get('br_recent', []).filter((r) => r.code !== code);
+  list.unshift({ code, title, at: Date.now() });
+  store.set('br_recent', list.slice(0, 8));
+}
+function toast(msg) {
+  const t = h('div', { class: 'toast' }, msg);
+  document.body.append(t);
+  setTimeout(() => t.remove(), 2200);
+}
+
+// ---------- wake lock (keep screen on during a race) ----------
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && 'wakeLock' in navigator) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && S.screen === 'race') keepAwake(true);
+});
+
+// ---------- race state ----------
+function recompute() {
+  S.race = deriveRace(S.events, sync.now());
+}
+function onEvents(evs) {
+  let changed = false;
+  const ids = new Set(S.events.map((e) => e.id));
+  for (const e of evs) if (e && !ids.has(e.id)) { S.events.push(e); ids.add(e.id); changed = true; }
+  if (!changed) return;
+  recompute();
+  maybeSaveResults();
+  if (S.screen === 'race' || S.screen === 'role') render();
+}
+function send(ev) {
+  ev.id = ev.id || newId();
+  ev.t = ev.t || sync.now();
+  ev.by = S.role || 'unknown';
+  return sync.send(ev);
+}
+function maybeSaveResults() {
+  // When a heat is finished, the home plate judge (or scoreboard on a single
+  // phone) stores one row per runner for history. Duplicates are ignored.
+  const heat = S.race && S.race.current;
+  if (!heat || heat.phase !== 'finished' || S.savedHeats.has(heat.id)) return;
+  if (S.role === 'second' && sync.kind === 'supabase') {
+    // Let the home judge write it; 2nd base writes too if it is a while later.
+    setTimeout(() => sync.saveResults(resultRows(S.code, heat)), 5000);
+  } else {
+    sync.saveResults(resultRows(S.code, heat));
+  }
+  S.savedHeats.add(heat.id);
+}
+
+async function openRace(code, role) {
+  S.code = code;
+  S.events = [];
+  S.race = null;
+  history.replaceState(null, '', raceLink(code, role || undefined));
+  sync.onStatus = () => renderStatus();
+  await sync.open(code, onEvents);
+  recompute();
+  S.role = role || store.get('br_role_' + code, null);
+  S.screen = S.role ? 'race' : 'role';
+  if (S.race.setup) rememberRace(code, S.race.setup.title);
+  render();
+}
+
+// ---------- ticker for live clocks ----------
+setInterval(() => {
+  if (S.screen !== 'race' || !S.race) return;
+  const before = S.race.current && S.race.current.phase;
+  recompute();
+  const heat = S.race.current;
+  if (heat && heat.phase !== before) { render(); return; }
+  for (const el of document.querySelectorAll('[data-clock]')) {
+    el.textContent = clockText(el.dataset.clock);
+  }
+}, 50);
+
+function clockText(key) {
+  const heat = S.race.current;
+  if (!heat || !heat.ready) return '';
+  if (key === 'race') {
+    if (heat.phase === 'countdown') return String(Math.ceil(heat.countdown / 1000));
+    const ends = heat.teams.map((t) => t.elapsed || 0);
+    return fmt(Math.max(...ends));
+  }
+  const [kind, ti] = key.split(':');
+  const t = heat.teams[+ti];
+  if (kind === 'runner') return t.current ? fmt(t.current.live) : '';
+  if (kind === 'team') return fmt(t.elapsed);
+  return '';
+}
+
+// ---------- screens ----------
+function render() {
+  $app.replaceChildren();
+  const view = { home: viewHome, setup: viewSetup, join: viewJoin, role: viewRole, race: viewRace }[S.screen]();
+  $app.append(view);
+  if (S.sheet) $app.append(viewSheet());
+  keepAwake(S.screen === 'race');
+}
+
+function header(title, back) {
+  return h('header', { class: 'bar' },
+    back ? h('button', { class: 'icon', 'aria-label': 'Back', onclick: back }, '‹') : h('span', { class: 'logo' }, '⚾'),
+    h('h1', {}, title),
+    S.code ? h('span', { class: 'status', id: 'status' }) : null,
+  );
+}
+function renderStatus() {
+  const el = document.getElementById('status');
+  if (!el) return;
+  const s = sync.status;
+  el.className = 'status ' + s;
+  el.textContent = s === 'online' ? 'Live' : s === 'local' ? 'This phone' : 'Reconnecting…';
+}
+
+function viewHome() {
+  const recent = store.get('br_recent', []);
+  return h('main', { class: 'screen home' },
+    h('div', { class: 'hero' },
+      h('div', { class: 'diamond' }, '⚾'),
+      h('h1', {}, 'BaseRace'),
+      h('p', {}, 'Two teams. One starts at home, one at 2nd. First team to get everyone around wins.'),
+    ),
+    h('button', { class: 'big primary', onclick: () => { S.editing = false; S.screen = 'setup'; render(); } }, 'New race'),
+    h('button', { class: 'big', onclick: () => { S.screen = 'join'; render(); } }, 'Join a race'),
+    sync.kind === 'local' ? h('p', { class: 'note warn' },
+      'Live sharing is not set up yet, so races stay on this phone. Add your Supabase keys to config.js to share between phones.') : null,
+    recent.length ? h('section', { class: 'recent' },
+      h('h2', {}, 'Recent races'),
+      ...recent.map((r) => h('button', { class: 'row', onclick: () => openRace(r.code) },
+        h('b', {}, r.code), h('span', {}, r.title || ''), h('small', {}, new Date(r.at).toLocaleDateString()))),
+    ) : null,
+  );
+}
+
+function viewSetup() {
+  const prev = S.editing && S.race && S.race.setup;
+  const last = store.get('br_last_setup', null);
+  const src = prev || last || {
+    title: '',
+    teams: [{ name: 'Bananas', players: [] }, { name: 'Unicorns', players: [] }],
+  };
+  const title = h('input', { type: 'text', placeholder: 'e.g. Rookie Phillies practice', value: src.title || '' });
+  const teamInputs = src.teams.map((t, i) => {
+    const name = h('input', { type: 'text', value: t.name || '', placeholder: i === 0 ? 'Bananas' : 'Unicorns' });
+    const players = h('textarea', { rows: 7, placeholder: 'One player per line, in running order' });
+    players.value = (t.players || []).join('\n');
+    const count = h('small', {}, '');
+    const upd = () => { const n = players.value.split('\n').filter((x) => x.trim()).length; count.textContent = n + ' players'; };
+    players.addEventListener('input', upd); upd();
+    const shuffle = h('button', { class: 'small', type: 'button', onclick: () => {
+      const arr = players.value.split('\n').filter((x) => x.trim());
+      for (let k = arr.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [arr[k], arr[j]] = [arr[j], arr[k]]; }
+      players.value = arr.join('\n');
+    } }, 'Shuffle order');
+    return { name, players, el: h('fieldset', { class: 'team t' + i },
+      h('legend', {}, `Team ${i + 1} · starts at ${BASES[i]}`),
+      h('label', {}, 'Team name', name),
+      h('label', {}, 'Players ', count, players),
+      shuffle,
+    ) };
+  });
+  const err = h('p', { class: 'error' });
+  const save = async () => {
+    const teams = teamInputs.map((t, i) => ({
+      name: t.name.value.trim() || (i === 0 ? 'Team 1' : 'Team 2'),
+      players: t.players.value.split('\n').map((x) => x.trim()).filter(Boolean),
+    }));
+    if (teams.some((t) => t.players.length === 0)) { err.textContent = 'Each team needs at least one player.'; return; }
+    const setup = { type: 'setup', title: title.value.trim(), teams };
+    store.set('br_last_setup', { title: setup.title, teams });
+    if (S.editing && S.code) {
+      await send(setup);
+      S.editing = false; S.screen = 'race'; render();
+      return;
+    }
+    btn.disabled = true; btn.textContent = 'Creating…';
+    try {
+      let code = makeCode();
+      for (let i = 0; i < 5 && await sync.exists(code); i++) code = makeCode();
+      await openRace(code, 'home');
+      store.set('br_role_' + code, 'home');
+      await send(setup);
+      rememberRace(code, setup.title);
+      S.sheet = 'share';
+      render();
+    } catch (e) {
+      console.error(e);
+      err.textContent = 'Could not create the race. Check the connection and try again.';
+      btn.disabled = false; btn.textContent = 'Create race';
+    }
+  };
+  const btn = h('button', { class: 'big primary', onclick: save }, S.editing ? 'Save teams' : 'Create race');
+  return h('main', { class: 'screen setup' },
+    header(S.editing ? 'Edit teams' : 'New race', () => { S.screen = S.editing ? 'race' : 'home'; S.editing = false; render(); }),
+    h('label', {}, 'Race name (optional)', title),
+    ...teamInputs.map((t) => t.el),
+    h('p', { class: 'note' }, 'Tip: if the teams are uneven, list a player twice so both teams run the same number of laps.'),
+    err, btn,
+  );
+}
+
+function viewJoin() {
+  const inp = h('input', { type: 'text', class: 'code-input', maxlength: 4, placeholder: 'ABCD', autocapitalize: 'characters', autocomplete: 'off' });
+  const err = h('p', { class: 'error' });
+  const go = async () => {
+    const code = inp.value.trim().toUpperCase();
+    if (code.length !== 4) { err.textContent = 'Race codes have 4 letters.'; return; }
+    try {
+      if (!(await sync.exists(code))) { err.textContent = 'No race with that code yet.'; return; }
+      await openRace(code);
+    } catch (e) { err.textContent = 'Could not reach the race. Check the connection.'; }
+  };
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  setTimeout(() => inp.focus(), 50);
+  return h('main', { class: 'screen join' },
+    header('Join a race', () => { S.screen = 'home'; render(); }),
+    h('p', {}, 'Enter the 4-letter code from the other parent’s phone.'),
+    inp, err,
+    h('button', { class: 'big primary', onclick: go }, 'Join'),
+  );
+}
+
+function viewRole() {
+  const setup = S.race && S.race.setup;
+  const heat = S.race && S.race.current;
+  const pick = (role) => { S.role = role; store.set('br_role_' + S.code, role); S.screen = 'race'; S.sheet = null; render(); };
+  const desc = (base) => {
+    if (!heat || !heat.ready) return '';
+    const t = teamForBase(heat, base);
+    return `You tap when each ${t.name} runner gets back to ${BASES[base]}.`;
+  };
+  return h('main', { class: 'screen role' },
+    header('Race ' + S.code, () => { S.screen = 'home'; render(); }),
+    setup ? h('p', { class: 'matchup' }, setup.teams[0].name, h('span', {}, ' vs '), setup.teams[1].name) : h('p', {}, 'Waiting for the race to load…'),
+    h('h2', {}, 'Where are you standing?'),
+    h('button', { class: 'big role-btn', onclick: () => pick('home') }, h('b', {}, 'Home plate'), h('small', {}, desc(0))),
+    h('button', { class: 'big role-btn', onclick: () => pick('second') }, h('b', {}, '2nd base'), h('small', {}, desc(1))),
+    h('button', { class: 'big ghost', onclick: () => pick('board') }, 'Just watch the scoreboard'),
+  );
+}
+
+function viewRace() {
+  const heat = S.race && S.race.current;
+  const main = h('main', { class: 'screen race' });
+  const role = ROLES[S.role] || ROLES.board;
+  main.append(h('header', { class: 'bar' },
+    h('button', { class: 'icon', 'aria-label': 'Menu', onclick: () => { S.sheet = 'menu'; render(); } }, '☰'),
+    h('h1', {}, h('span', { class: 'code' }, S.code), h('small', {}, role.label)),
+    h('span', { class: 'status', id: 'status' }),
+  ));
+  setTimeout(renderStatus);
+  if (!heat || !heat.ready) {
+    main.append(h('p', { class: 'note' }, 'Waiting for teams… The phone that created the race sets them up.'));
+    return main;
+  }
+
+  main.append(h('div', { class: 'clock ' + heat.phase, dataset: { clock: 'race' } }, clockText('race')));
+  if (S.race.heats.length > 1) main.append(h('p', { class: 'heatno' }, `Heat ${S.race.heats.length}`));
+
+  if (heat.phase === 'setup') {
+    main.append(h('div', { class: 'lineup' }, ...heat.teams.map(teamLineup)));
+    main.append(h('button', { class: 'big go', onclick: () => {
+      buzz(60);
+      send({ type: 'start', goAt: sync.now() + 3000 });
+    } }, 'Start race'));
+    main.append(h('p', { class: 'note' }, 'Starts after a 3-second countdown on both phones. Either judge can start it.'));
+    main.append(h('button', { class: 'big ghost', onclick: () => { S.editing = true; S.screen = 'setup'; render(); } }, 'Edit teams'));
+    return main;
+  }
+
+  if (heat.winner != null) main.append(winnerBanner(heat));
+
+  const myBase = role.base;
+  if (myBase != null) {
+    const mine = teamForBase(heat, myBase);
+    const other = heat.teams.find((t) => t !== mine);
+    main.append(judgeCard(heat, mine, myBase));
+    main.append(miniCard(other));
+  } else {
+    heat.teams.forEach((t) => main.append(miniCard(t, true)));
+  }
+
+  main.append(h('section', { class: 'splits' }, h('h2', {}, 'Splits'), ...heat.teams.map(splitTable)));
+  if (heat.phase === 'finished') {
+    main.append(h('button', { class: 'big primary', onclick: () => { S.sheet = 'rematch'; render(); } }, 'Rematch'));
+  }
+  return main;
+}
+
+function teamLineup(t) {
+  return h('div', { class: 'lineup-team t' + t.index },
+    h('h3', {}, t.name), h('small', {}, 'starts at ' + t.baseName),
+    h('ol', {}, ...t.runners.map((r) => h('li', {}, r.name))));
+}
+
+function judgeCard(heat, t, base) {
+  const card = h('section', { class: 'judge t' + t.index });
+  card.append(h('div', { class: 'judge-head' }, h('h2', {}, t.name), h('span', {}, `${t.doneCount} of ${t.runners.length} home`)));
+  if (heat.phase === 'countdown') {
+    card.append(h('p', { class: 'up' }, 'First runner: ', h('b', {}, t.runners[0].name)));
+    return card;
+  }
+  if (t.finished) {
+    card.append(h('p', { class: 'alldone' }, 'Everyone is around!'), h('p', { class: 'total' }, 'Team time ', h('b', {}, fmt(t.total))));
+  } else if (t.current) {
+    const r = t.current;
+    card.append(
+      h('p', { class: 'runner' }, h('small', {}, `Runner ${r.order}`), h('b', {}, r.name)),
+      h('p', { class: 'runner-clock', dataset: { clock: 'runner:' + t.index } }, fmt(r.live)),
+      h('button', { class: 'cross', onpointerdown: (e) => { e.preventDefault(); tapCross(t); } },
+        h('span', {}, 'SAFE at ' + (base === 0 ? 'home' : '2nd')), h('small', {}, r.name + ' crossed')),
+      h('p', { class: 'up' }, t.next ? ['Up next: ', h('b', {}, t.next.name)] : 'Last runner!'),
+    );
+  }
+  if (t.lastCross && heat.phase !== 'finished') {
+    const lastRunner = t.runners.find((r) => r.crossId === t.lastCross.id);
+    card.append(h('button', { class: 'small ghost undo', onclick: () => {
+      send({ type: 'undo', target: t.lastCross.id });
+      toast('Undid ' + (lastRunner ? lastRunner.name : 'last tap'));
+    } }, '↶ Undo ' + (lastRunner ? lastRunner.name + ' ' + fmt(lastRunner.split) : 'last tap')));
+  }
+  return card;
+}
+
+function tapCross(t) {
+  const now = sync.now();
+  if (now - S.lastTap < 700) return;   // ignore double taps
+  S.lastTap = now;
+  buzz(50);
+  send({ type: 'cross', team: t.index, at: now, t: now });
+}
+
+function miniCard(t, big) {
+  return h('section', { class: 'mini t' + t.index + (big ? ' wide' : '') },
+    h('div', {}, h('b', {}, t.name), h('small', {}, ` from ${t.baseName}`)),
+    h('div', {}, t.finished ? 'All around · ' + fmt(t.total)
+      : t.current ? [`Runner ${t.current.order}/${t.runners.length}: `, h('b', {}, t.current.name), ' ', h('span', { dataset: { clock: 'runner:' + t.index } }, fmt(t.current.live))]
+        : `${t.doneCount}/${t.runners.length}`),
+    h('div', { class: 'bar-track' }, h('div', { class: 'bar-fill', style: `width:${(100 * t.doneCount / Math.max(1, t.runners.length)).toFixed(0)}%` })),
+  );
+}
+
+function winnerBanner(heat) {
+  if (heat.winner === 'tie') return h('div', { class: 'winner' }, 'It’s a tie!');
+  const w = heat.teams[heat.winner];
+  const l = heat.teams[1 - heat.winner];
+  return h('div', { class: 'winner t' + w.index },
+    h('div', { class: 'trophy' }, '🏆'),
+    h('b', {}, w.name + ' win!'),
+    h('small', {}, l.total != null
+      ? `${fmt(w.total)} vs ${fmt(l.total)} · by ${((l.total - w.total) / 1000).toFixed(2)}s`
+      : `All around in ${fmt(w.total)} · ${l.name} still running`));
+}
+
+function splitTable(t) {
+  const best = t.best;
+  return h('div', { class: 'split-team t' + t.index },
+    h('h3', {}, t.name, h('small', {}, t.total != null ? ' · total ' + fmt(t.total) : '')),
+    h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'Player'), h('th', {}, 'Split'))),
+      h('tbody', {}, ...t.runners.map((r) => h('tr', { class: r.state + (r.split != null && r.split === best ? ' best' : '') },
+        h('td', {}, r.order), h('td', {}, r.name),
+        h('td', {}, r.split != null ? fmt(r.split) : r.state === 'running' ? 'running' : '')))),
+      t.avg != null ? h('tfoot', {}, h('tr', {}, h('td', {}), h('td', {}, 'Average'), h('td', {}, fmt(t.avg)))) : null,
+    ));
+}
+
+// ---------- bottom sheets ----------
+function closeSheet() { S.sheet = null; render(); }
+function viewSheet() {
+  const body = { menu: sheetMenu, share: sheetShare, rematch: sheetRematch }[S.sheet]();
+  return h('div', { class: 'sheet-bg', onclick: (e) => { if (e.target.classList.contains('sheet-bg')) closeSheet(); } },
+    h('div', { class: 'sheet' }, body));
+}
+function sheetShare() {
+  const link = raceLink(S.code, S.role === 'home' ? 'second' : S.role === 'second' ? 'home' : undefined);
+  const share = async () => {
+    try {
+      if (navigator.share) await navigator.share({ title: 'BaseRace ' + S.code, text: `Join BaseRace ${S.code}`, url: link });
+      else { await navigator.clipboard.writeText(link); toast('Link copied'); }
+    } catch {}
+  };
+  return h('div', {},
+    h('h2', {}, 'Invite the other judge'),
+    h('p', { class: 'bigcode' }, S.code),
+    h('p', {}, 'They open BaseRace, tap Join a race, and type this code. Or send them the link, which opens straight into their judge spot.'),
+    h('button', { class: 'big primary', onclick: share }, 'Send link'),
+    h('button', { class: 'big ghost', onclick: closeSheet }, 'Done'),
+  );
+}
+function sheetMenu() {
+  const heats = S.race ? S.race.heats : [];
+  const csv = () => {
+    const blob = new Blob([toCsv(S.code, heats)], { type: 'text/csv' });
+    const a = h('a', { href: URL.createObjectURL(blob), download: `baserace_${S.code}.csv` });
+    document.body.append(a); a.click(); a.remove();
+  };
+  return h('div', { class: 'menu' },
+    h('h2', {}, 'Race ' + S.code),
+    h('button', { class: 'row', onclick: () => { S.sheet = 'share'; render(); } }, 'Invite the other judge'),
+    h('button', { class: 'row', onclick: () => { S.sheet = null; S.screen = 'role'; render(); } }, 'Change where I’m standing'),
+    S.race && S.race.current && S.race.current.phase === 'setup'
+      ? h('button', { class: 'row', onclick: () => { S.sheet = null; S.editing = true; S.screen = 'setup'; render(); } }, 'Edit teams') : null,
+    S.race && S.race.current && S.race.current.goAt
+      ? h('button', { class: 'row', onclick: () => { S.sheet = 'rematch'; render(); } }, 'Rematch / restart') : null,
+    h('button', { class: 'row', onclick: csv }, 'Download splits (CSV)'),
+    h('button', { class: 'row', onclick: () => { sync.close && sync.close(); location.href = location.pathname; } }, 'Leave race'),
+    h('button', { class: 'big ghost', onclick: closeSheet }, 'Close'),
+  );
+}
+function sheetRematch() {
+  const heat = S.race.current;
+  const go = (swap) => { send({ type: 'rematch', swap }); S.sheet = null; render(); };
+  return h('div', {},
+    h('h2', {}, heat.phase === 'finished' ? 'Rematch' : 'Restart this race?'),
+    heat.phase !== 'finished' ? h('p', { class: 'note warn' }, 'This race isn’t finished. Its times so far stay in the CSV.') : null,
+    h('button', { class: 'big primary', onclick: () => go(true) }, 'Rematch, teams swap bases'),
+    h('button', { class: 'big', onclick: () => go(false) }, 'Rematch, same bases'),
+    h('button', { class: 'big ghost', onclick: closeSheet }, 'Cancel'),
+  );
+}
+
+// ---------- boot ----------
+(async function boot() {
+  const p = new URLSearchParams(location.search);
+  const code = (p.get('race') || '').toUpperCase();
+  const role = p.get('role');
+  if (code) {
+    if (role && ROLES[role] && !store.get('br_role_' + code, null)) store.set('br_role_' + code, role);
+    try { await openRace(code, role && ROLES[role] ? role : null); return; }
+    catch (e) { console.error(e); toast('Could not open race ' + code); }
+  }
+  render();
+})();
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+}
