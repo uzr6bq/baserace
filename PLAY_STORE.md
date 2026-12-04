@@ -18,5 +18,5 @@ Still to do when you're ready:
 4. **Privacy policy URL.** Required by Play. The app stores team and kids' first names in Supabase.
    If listed for kids, Play's Families policy applies; a "for parents/coaches" audience is simpler.
 5. **Store listing:** use the screenshots in `screenshots/`; a 1024x500 feature graphic is also required.
-6. **Testing track:** new personal developer accounts must run a closed test with testers for
+6. **Testing track:** new personal developer accounts must run a closed test with at least 12 opted-in testers for
    14 days before going to production. Check Play Console for the current requirement.
