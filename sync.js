@@ -66,9 +66,18 @@ class LocalSync {
       if (!k.startsWith('br_ev_')) continue;
       const evs = await this.fetchEvents(k.slice(6));
       const setups = evs.filter((e) => e.type === 'setup');
-      if (setups.length) out.push({ code: k.slice(6), setup: setups[setups.length - 1], at: setups[0].t });
+      const arch = evs.filter((e) => e.type === 'archive').sort((a, b) => a.t - b.t);
+      if (setups.length) out.push({ code: k.slice(6), setup: setups[setups.length - 1], at: setups[0].t,
+        deleted: arch.length ? !!arch[arch.length - 1].archived : false });
     }
     return out.sort((a, b) => b.at - a.at);
+  }
+  // Add an event to a race that isn't the one open on screen.
+  async appendEvent(code, ev) {
+    const k = 'br_ev_' + code;
+    const all = JSON.parse(localStorage.getItem(k) || '[]');
+    all.push(ev);
+    localStorage.setItem(k, JSON.stringify(all));
   }
   close() { if (this.bc) this.bc.close(); }
 }
@@ -214,17 +223,30 @@ class SupabaseSync {
   async listRaces() {
     const sb = await this.ensureClient();
     const { data, error } = await sb.from('baserace_events')
-      .select('race_code, ev, created_at').eq('ev->>type', 'setup')
-      .order('created_at', { ascending: false }).limit(1000);
+      .select('race_code, ev, created_at').in('ev->>type', ['setup', 'archive'])
+      .order('created_at', { ascending: false }).limit(2000);
     if (error) throw error;
     const byCode = new Map();
+    const archived = new Map();   // race_code -> latest archive flag
     // Rows are newest first: keep the latest setup (team names) and the oldest date.
     for (const r of data) {
+      if (r.ev.type === 'archive') {
+        if (!archived.has(r.race_code)) archived.set(r.race_code, !!r.ev.archived);
+        continue;
+      }
       const cur = byCode.get(r.race_code);
       if (!cur) byCode.set(r.race_code, { code: r.race_code, setup: r.ev, at: Date.parse(r.created_at) });
       else cur.at = Date.parse(r.created_at);
     }
+    for (const r of byCode.values()) r.deleted = archived.get(r.code) || false;
     return [...byCode.values()].sort((a, b) => b.at - a.at);
+  }
+
+  // Add an event to a race that isn't the one open on screen.
+  async appendEvent(code, ev) {
+    const sb = await this.ensureClient();
+    const { error } = await sb.from('baserace_events').insert({ id: ev.id, race_code: code, ev });
+    if (error && error.code !== '23505') throw error;
   }
 
   // One row per runner, for querying race history in Postgres.

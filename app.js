@@ -476,10 +476,36 @@ function viewPast() {
   const allBtn = h('button', { class: 'big primary' }, 'Download all shown (one CSV)');
   main.append(search, allBtn, list);
   let races = [];
-  const shown = () => races.filter((r) => raceMatches(r, search.value.trim()));
+  let showDeleted = false;
+  const live = () => races.filter((r) => !r.deleted);
+  const shown = () => live().filter((r) => raceMatches(r, search.value.trim()));
+  const deletedBox = h('section', { class: 'recent deleted' });
+  main.append(deletedBox);
+  const setDeleted = async (r, flag) => {
+    try {
+      await sync.appendEvent(r.code, { id: newId(), t: sync.now(), type: 'archive', archived: flag, by: 'past' });
+      r.deleted = flag;
+      if (flag) store.set('br_recent', store.get('br_recent', []).filter((x) => x.code !== r.code));
+      toast(flag ? 'Race deleted' : 'Race restored');
+      draw();
+    } catch { toast('Could not reach the server. Try again.'); }
+  };
+  const drawDeleted = () => {
+    const del = races.filter((r) => r.deleted);
+    if (!del.length) { deletedBox.replaceChildren(); return; }
+    deletedBox.replaceChildren(
+      h('button', { class: 'small ghost', onclick: () => { showDeleted = !showDeleted; drawDeleted(); } },
+        (showDeleted ? 'Hide' : 'Show') + ` deleted races (${del.length})`),
+      ...(showDeleted ? del.map((r) => h('div', { class: 'past-row muted' },
+        h('div', { class: 'past-open' }, h('small', {}, prettyDay(r.day) + ' · ' + r.code),
+          h('b', {}, (r.setup.teams || []).map((t) => t.name).join(' vs ')), r.setup.title ? h('span', {}, r.setup.title) : null),
+        h('button', { class: 'small', onclick: () => setDeleted(r, false) }, 'Restore'))) : []));
+  };
   const draw = () => {
+    drawDeleted();
     const rs = shown();
-    allBtn.textContent = rs.length === races.length ? 'Download all races (one CSV)'
+    const all = live();
+    allBtn.textContent = rs.length === all.length ? 'Download all races (one CSV)'
       : `Download these ${rs.length} race${rs.length === 1 ? '' : 's'} (one CSV)`;
     allBtn.disabled = !rs.length;
     list.replaceChildren(...(rs.length ? rs.map((r) => {
@@ -490,13 +516,18 @@ function viewPast() {
         catch { toast('Could not load that race'); }
         csvBtn.disabled = false;
       } }, 'CSV');
+      const delBtn = h('button', { class: 'small del', 'aria-label': 'Delete race', onclick: async () => {
+        const name = st.teams.map((t) => t.name).join(' vs ') + (st.title ? ` (${st.title})` : '');
+        if (await confirmBox('Delete this race?', `${name}, ${prettyDay(r.day)}. It disappears from Past races and the all-races CSV. You can restore it from "Show deleted races".`, 'Delete race'))
+          setDeleted(r, true);
+      } }, '🗑');
       return h('div', { class: 'past-row' },
         h('button', { class: 'past-open', onclick: () => openRace(r.code) },
           h('small', {}, prettyDay(r.day) + ' · ' + r.code),
           h('b', {}, st.teams.map((t) => t.name).join(' vs ')),
           st.title ? h('span', {}, st.title) : null),
-        csvBtn);
-    }) : [h('p', { class: 'note' }, races.length ? 'No races match.' : 'No races yet.')]));
+        csvBtn, delBtn);
+    }) : [h('p', { class: 'note' }, all.length ? 'No races match.' : 'No races yet.')]));
   };
   search.addEventListener('input', draw);
   allBtn.addEventListener('click', async () => {
@@ -520,6 +551,18 @@ function viewPast() {
   })
     .catch(() => list.replaceChildren(h('p', { class: 'error' }, 'Could not load races. Check the connection.')));
   return main;
+}
+
+function confirmBox(title, text, okLabel) {
+  return new Promise((resolve) => {
+    const done = (v) => { bg.remove(); resolve(v); };
+    const bg = h('div', { class: 'sheet-bg', onclick: (e) => { if (e.target === bg) done(false); } },
+      h('div', { class: 'sheet' }, h('div', {},
+        h('h2', {}, title), h('p', {}, text),
+        h('button', { class: 'big danger', onclick: () => done(true) }, okLabel),
+        h('button', { class: 'big ghost', onclick: () => done(false) }, 'Cancel'))));
+    document.body.append(bg);
+  });
 }
 
 // ---------- bottom sheets ----------

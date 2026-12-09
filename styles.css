@@ -127,3 +127,7 @@ tfoot td { font-weight: 700; }
 .judge.compact .cross { min-height: 96px; }
 .judge.compact .cross span { font-size: 1.6rem; }
 .judge.compact .alldone { font-size: 1.2rem; }
+.big.danger { background: var(--danger); color: white; }
+.past-row > .small.del { margin-left: 0; background: transparent; font-size: 1.2rem; }
+.past-row.muted { opacity: .6; }
+.recent.deleted { margin-top: 8px; }
