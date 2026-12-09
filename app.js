@@ -190,7 +190,26 @@ function renderStatus() {
 }
 
 function viewHome() {
-  const recent = store.get('br_recent', []);
+  const recentBox = h('section', { class: 'recent' });
+  const drawRecent = (list) => {
+    const rows = list.slice(0, 3);
+    recentBox.replaceChildren(...(rows.length ? [h('h2', {}, 'Recent races'),
+      ...rows.map((r) => h('button', { class: 'row', onclick: () => openRace(r.code) },
+        h('b', {}, r.code), h('span', {}, r.label || r.title || ''),
+        h('small', {}, r.day ? parseDay(r.day).toLocaleDateString() : new Date(r.at).toLocaleDateString())))] : []));
+  };
+  drawRecent(store.get('br_recent', []));
+  // Check the shared list so races deleted (or purged) on any phone drop off here too.
+  sync.listRaces().then((all) => {
+    const byCode = new Map(all.map((r) => [r.code, r]));
+    const kept = store.get('br_recent', []).filter((r) => byCode.has(r.code) && !byCode.get(r.code).deleted)
+      .map((r) => {
+        const x = byCode.get(r.code);
+        return { ...r, label: raceLabel(x.setup), day: (x.setup && x.setup.raceDate) || null };
+      });
+    store.set('br_recent', kept.map(({ code, title, at }) => ({ code, title, at })));
+    if (S.screen === 'home') drawRecent(kept);
+  }).catch(() => {});
   return h('main', { class: 'screen home' },
     h('div', { class: 'hero' },
       h('div', { class: 'diamond' }, '⚾'),
@@ -202,11 +221,7 @@ function viewHome() {
     h('button', { class: 'big ghost', onclick: () => { S.screen = 'past'; render(); } }, 'Past races & CSV downloads'),
     sync.kind === 'local' ? h('p', { class: 'note warn' },
       'Live sharing is not set up yet, so races stay on this phone. Add your Supabase keys to config.js to share between phones.') : null,
-    recent.length ? h('section', { class: 'recent' },
-      h('h2', {}, 'Recent races'),
-      ...recent.map((r) => h('button', { class: 'row', onclick: () => openRace(r.code) },
-        h('b', {}, r.code), h('span', {}, r.title || ''), h('small', {}, new Date(r.at).toLocaleDateString()))).slice(0, 3),
-    ) : null,
+    recentBox,
     h('footer', { class: 'foot' },
       h('button', { class: 'linkish', onclick: () => { S.screen = 'about'; render(); } }, 'About BaseRace')),
   );
