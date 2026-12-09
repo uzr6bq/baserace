@@ -217,7 +217,7 @@ function viewAbout() {
   return h('main', { class: 'screen about' },
     header('About', () => { S.screen = 'home'; render(); }),
     h('div', { class: 'hero' }, h('div', { class: 'diamond' }, '⚾'), h('h1', {}, 'BaseRace')),
-    h('p', {}, 'BaseRace was made by Andrew for kids’ baseball teams who love racing around the bases.'),
+    h('p', {}, 'BaseRace was made by Andrew for kids’ baseball teams with a competitive spirit who want to see their progress all season long.'),
     h('p', {}, 'If you have any questions, comments or suggestions, reach out to me at:'),
     h('a', { class: 'big primary mail', href: 'mailto:' + CONTACT_EMAIL + '?subject=BaseRace' }, CONTACT_EMAIL),
     h('a', { class: 'big ghost mail', href: 'https://peachtreebaseball.com', target: '_blank', rel: 'noopener' }, 'Visit peachtreebaseball.com'),
