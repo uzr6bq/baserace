@@ -13,6 +13,10 @@
 //             sync.status         -> 'online' | 'offline' | 'local'
 //             sync.onStatus = fn
 
+// Deleted races are purged for good this many days after deletion
+// (by supabase_purge.sql on the server, or by LocalSync on a single phone).
+export const PURGE_DAYS = 7;
+
 export function makeSync(cfg) {
   if (cfg && cfg.supabaseUrl && cfg.supabaseAnonKey) return new SupabaseSync(cfg);
   return new LocalSync();
@@ -67,8 +71,12 @@ class LocalSync {
       const evs = await this.fetchEvents(k.slice(6));
       const setups = evs.filter((e) => e.type === 'setup');
       const arch = evs.filter((e) => e.type === 'archive').sort((a, b) => a.t - b.t);
+      const lastArch = arch[arch.length - 1];
+      const deleted = lastArch ? !!lastArch.archived : false;
+      // On a phone without live sharing, purge deleted races here after 7 days.
+      if (deleted && Date.now() - lastArch.t > PURGE_DAYS * 86400000) { localStorage.removeItem(k); i--; continue; }
       if (setups.length) out.push({ code: k.slice(6), setup: setups[setups.length - 1], at: setups[0].t,
-        deleted: arch.length ? !!arch[arch.length - 1].archived : false });
+        deleted, deletedAt: deleted ? lastArch.t : null });
     }
     return out.sort((a, b) => b.at - a.at);
   }
@@ -231,14 +239,18 @@ class SupabaseSync {
     // Rows are newest first: keep the latest setup (team names) and the oldest date.
     for (const r of data) {
       if (r.ev.type === 'archive') {
-        if (!archived.has(r.race_code)) archived.set(r.race_code, !!r.ev.archived);
+        if (!archived.has(r.race_code)) archived.set(r.race_code, { flag: !!r.ev.archived, at: Date.parse(r.created_at) });
         continue;
       }
       const cur = byCode.get(r.race_code);
       if (!cur) byCode.set(r.race_code, { code: r.race_code, setup: r.ev, at: Date.parse(r.created_at) });
       else cur.at = Date.parse(r.created_at);
     }
-    for (const r of byCode.values()) r.deleted = archived.get(r.code) || false;
+    for (const r of byCode.values()) {
+      const a = archived.get(r.code);
+      r.deleted = a ? a.flag : false;
+      r.deletedAt = a && a.flag ? a.at : null;
+    }
     return [...byCode.values()].sort((a, b) => b.at - a.at);
   }
 

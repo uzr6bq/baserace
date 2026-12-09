@@ -1,4 +1,4 @@
-import { makeSync, newId } from './sync.js';
+import { makeSync, newId, PURGE_DAYS } from './sync.js';
 import { deriveRace, teamForBase, fmt, resultRows, toCsv, csvLines, CSV_HEAD, localDate, parseDay, BASES } from './race.js';
 
 const cfg = window.BASERACE_CONFIG || {};
@@ -485,6 +485,7 @@ function viewPast() {
     try {
       await sync.appendEvent(r.code, { id: newId(), t: sync.now(), type: 'archive', archived: flag, by: 'past' });
       r.deleted = flag;
+      r.deletedAt = flag ? Date.now() : null;
       if (flag) store.set('br_recent', store.get('br_recent', []).filter((x) => x.code !== r.code));
       toast(flag ? 'Race deleted' : 'Race restored');
       draw();
@@ -497,9 +498,10 @@ function viewPast() {
       h('button', { class: 'small ghost', onclick: () => { showDeleted = !showDeleted; drawDeleted(); } },
         (showDeleted ? 'Hide' : 'Show') + ` deleted races (${del.length})`),
       ...(showDeleted ? del.map((r) => h('div', { class: 'past-row muted' },
-        h('div', { class: 'past-open' }, h('small', {}, prettyDay(r.day) + ' · ' + r.code),
+        h('div', { class: 'past-open' }, h('small', {}, prettyDay(r.day) + ' · ' + r.code + daysLeft(r)),
           h('b', {}, (r.setup.teams || []).map((t) => t.name).join(' vs ')), r.setup.title ? h('span', {}, r.setup.title) : null),
-        h('button', { class: 'small', onclick: () => setDeleted(r, false) }, 'Restore'))) : []));
+        h('button', { class: 'small', onclick: () => setDeleted(r, false) }, 'Restore'))) : []),
+      ...(showDeleted ? [h('p', { class: 'note' }, `Deleted races are erased for good ${PURGE_DAYS} days after you delete them.`)] : []));
   };
   const draw = () => {
     drawDeleted();
@@ -518,7 +520,7 @@ function viewPast() {
       } }, 'CSV');
       const delBtn = h('button', { class: 'small del', 'aria-label': 'Delete race', onclick: async () => {
         const name = st.teams.map((t) => t.name).join(' vs ') + (st.title ? ` (${st.title})` : '');
-        if (await confirmBox('Delete this race?', `${name}, ${prettyDay(r.day)}. It disappears from Past races and the all-races CSV. You can restore it from "Show deleted races".`, 'Delete race'))
+        if (await confirmBox('Delete this race?', `${name}, ${prettyDay(r.day)}. It disappears from Past races and the all-races CSV. You can restore it from "Show deleted races" for ${PURGE_DAYS} days, then it's erased for good.`, 'Delete race'))
           setDeleted(r, true);
       } }, '🗑');
       return h('div', { class: 'past-row' },
@@ -551,6 +553,12 @@ function viewPast() {
   })
     .catch(() => list.replaceChildren(h('p', { class: 'error' }, 'Could not load races. Check the connection.')));
   return main;
+}
+
+function daysLeft(r) {
+  if (!r.deletedAt) return '';
+  const d = Math.max(0, Math.ceil(PURGE_DAYS - (Date.now() - r.deletedAt) / 86400000));
+  return d <= 1 ? ' · erased within a day' : ` · erased in ${d} days`;
 }
 
 function confirmBox(title, text, okLabel) {
