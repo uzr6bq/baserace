@@ -227,7 +227,7 @@ function viewHome() {
   );
 }
 
-const CONTACT_EMAIL = 'andrew@peachreebaseball.com';
+const CONTACT_EMAIL = 'andrew@peachtreebaseball.com';
 function viewAbout() {
   return h('main', { class: 'screen about' },
     header('About', () => { S.screen = 'home'; render(); }),
