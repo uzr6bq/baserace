@@ -1,5 +1,5 @@
 import { makeSync, newId } from './sync.js';
-import { deriveRace, teamForBase, fmt, resultRows, toCsv, BASES } from './race.js';
+import { deriveRace, teamForBase, fmt, resultRows, toCsv, csvLines, CSV_HEAD, localDate, BASES } from './race.js';
 
 const cfg = window.BASERACE_CONFIG || {};
 const sync = makeSync(cfg);
@@ -12,7 +12,7 @@ const ROLES = {
 };
 
 const S = {
-  screen: 'home',      // home | setup | join | role | race
+  screen: 'home',      // home | setup | join | role | race | past
   code: null,
   role: null,
   events: [],
@@ -161,7 +161,7 @@ function clockText(key) {
 // ---------- screens ----------
 function render() {
   $app.replaceChildren();
-  const view = { home: viewHome, setup: viewSetup, join: viewJoin, role: viewRole, race: viewRace }[S.screen]();
+  const view = { home: viewHome, setup: viewSetup, join: viewJoin, role: viewRole, race: viewRace, past: viewPast }[S.screen]();
   $app.append(view);
   if (S.sheet) $app.append(viewSheet());
   keepAwake(S.screen === 'race');
@@ -192,12 +192,13 @@ function viewHome() {
     ),
     h('button', { class: 'big primary', onclick: () => { S.editing = false; S.screen = 'setup'; render(); } }, 'New race'),
     h('button', { class: 'big', onclick: () => { S.screen = 'join'; render(); } }, 'Join a race'),
+    h('button', { class: 'big ghost', onclick: () => { S.screen = 'past'; render(); } }, 'Past races & CSV downloads'),
     sync.kind === 'local' ? h('p', { class: 'note warn' },
       'Live sharing is not set up yet, so races stay on this phone. Add your Supabase keys to config.js to share between phones.') : null,
     recent.length ? h('section', { class: 'recent' },
       h('h2', {}, 'Recent races'),
       ...recent.map((r) => h('button', { class: 'row', onclick: () => openRace(r.code) },
-        h('b', {}, r.code), h('span', {}, r.title || ''), h('small', {}, new Date(r.at).toLocaleDateString()))),
+        h('b', {}, r.code), h('span', {}, r.title || ''), h('small', {}, new Date(r.at).toLocaleDateString()))).slice(0, 3),
     ) : null,
   );
 }
@@ -435,6 +436,74 @@ function splitTable(t) {
     ));
 }
 
+// ---------- past races ----------
+function downloadCsv(text, filename) {
+  const blob = new Blob([text], { type: 'text/csv' });
+  const a = h('a', { href: URL.createObjectURL(blob), download: filename });
+  document.body.append(a); a.click(); a.remove();
+}
+
+function raceMatches(r, q) {
+  if (!q) return true;
+  const st = r.setup || {};
+  const hay = [r.code, st.title, ...(st.teams || []).flatMap((t) => [t.name, ...(t.players || [])]),
+    new Date(r.at).toLocaleDateString()].join(' ').toLowerCase();
+  return q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
+}
+
+async function raceCsvLines(r) {
+  const evs = await sync.fetchEvents(r.code);
+  const race = deriveRace(evs, sync.now());
+  return csvLines(r.code, race.heats, { date: r.at, title: r.setup && r.setup.title });
+}
+
+function viewPast() {
+  const main = h('main', { class: 'screen past' }, header('Past races', () => { S.screen = 'home'; render(); }));
+  const search = h('input', { type: 'search', placeholder: 'Search team, player, name or date' });
+  const list = h('div', { class: 'recent' }, h('p', { class: 'note' }, 'Loading races…'));
+  const allBtn = h('button', { class: 'big primary' }, 'Download all shown (one CSV)');
+  main.append(search, allBtn, list);
+  let races = [];
+  const shown = () => races.filter((r) => raceMatches(r, search.value.trim()));
+  const draw = () => {
+    const rs = shown();
+    allBtn.textContent = `Download ${rs.length === races.length ? 'all' : rs.length} race${rs.length === 1 ? '' : 's'} (one CSV)`;
+    allBtn.disabled = !rs.length;
+    list.replaceChildren(...(rs.length ? rs.map((r) => {
+      const st = r.setup || { teams: [] };
+      const csvBtn = h('button', { class: 'small', onclick: async (e) => {
+        e.stopPropagation(); csvBtn.disabled = true;
+        try { downloadCsv([CSV_HEAD, ...(await raceCsvLines(r))].join('\n'), `baserace_${r.code}.csv`); }
+        catch { toast('Could not load that race'); }
+        csvBtn.disabled = false;
+      } }, 'CSV');
+      return h('div', { class: 'past-row' },
+        h('button', { class: 'past-open', onclick: () => openRace(r.code) },
+          h('small', {}, new Date(r.at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) + ' · ' + r.code),
+          h('b', {}, st.teams.map((t) => t.name).join(' vs ')),
+          st.title ? h('span', {}, st.title) : null),
+        csvBtn);
+    }) : [h('p', { class: 'note' }, races.length ? 'No races match.' : 'No races yet.')]));
+  };
+  search.addEventListener('input', draw);
+  allBtn.addEventListener('click', async () => {
+    const rs = shown();
+    allBtn.disabled = true;
+    const lines = [CSV_HEAD];
+    try {
+      for (let i = 0; i < rs.length; i++) {
+        allBtn.textContent = `Gathering ${i + 1} of ${rs.length}…`;
+        lines.push(...(await raceCsvLines(rs[i])));
+      }
+      downloadCsv(lines.join('\n'), `baserace_all_${localDate(Date.now())}.csv`);
+    } catch { toast('Could not load every race. Check the connection.'); }
+    draw();
+  });
+  sync.listRaces().then((r) => { races = r; draw(); })
+    .catch(() => list.replaceChildren(h('p', { class: 'error' }, 'Could not load races. Check the connection.')));
+  return main;
+}
+
 // ---------- bottom sheets ----------
 function closeSheet() { S.sheet = null; render(); }
 function viewSheet() {
@@ -461,9 +530,8 @@ function sheetShare() {
 function sheetMenu() {
   const heats = S.race ? S.race.heats : [];
   const csv = () => {
-    const blob = new Blob([toCsv(S.code, heats)], { type: 'text/csv' });
-    const a = h('a', { href: URL.createObjectURL(blob), download: `baserace_${S.code}.csv` });
-    document.body.append(a); a.click(); a.remove();
+    const first = S.events.filter((e) => e.type === 'setup').sort((a, b) => a.t - b.t)[0];
+    downloadCsv(toCsv(S.code, heats, { date: first && first.t, title: S.race.setup && S.race.setup.title }), `baserace_${S.code}.csv`);
   };
   return h('div', { class: 'menu' },
     h('h2', {}, 'Race ' + S.code),

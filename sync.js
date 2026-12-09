@@ -55,6 +55,21 @@ class LocalSync {
     this.onEvents([ev]);
   }
   async saveResults() { /* nothing to do on a single device */ }
+  async fetchEvents(code) {
+    try { return JSON.parse(localStorage.getItem('br_ev_' + code) || '[]'); } catch { return []; }
+  }
+  // Every race stored on this phone: [{code, setup, at}]
+  async listRaces() {
+    const out = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k.startsWith('br_ev_')) continue;
+      const evs = await this.fetchEvents(k.slice(6));
+      const setups = evs.filter((e) => e.type === 'setup');
+      if (setups.length) out.push({ code: k.slice(6), setup: setups[setups.length - 1], at: setups[0].t });
+    }
+    return out.sort((a, b) => b.at - a.at);
+  }
   close() { if (this.bc) this.bc.close(); }
 }
 
@@ -185,6 +200,31 @@ class SupabaseSync {
     } finally {
       this.flushing = false;
     }
+  }
+
+  async fetchEvents(code) {
+    const sb = await this.ensureClient();
+    const { data, error } = await sb.from('baserace_events')
+      .select('ev').eq('race_code', code).order('created_at', { ascending: true }).limit(5000);
+    if (error) throw error;
+    return data.map((r) => r.ev);
+  }
+
+  // Every race in the database, newest first: [{code, setup, at}]
+  async listRaces() {
+    const sb = await this.ensureClient();
+    const { data, error } = await sb.from('baserace_events')
+      .select('race_code, ev, created_at').eq('ev->>type', 'setup')
+      .order('created_at', { ascending: false }).limit(1000);
+    if (error) throw error;
+    const byCode = new Map();
+    // Rows are newest first: keep the latest setup (team names) and the oldest date.
+    for (const r of data) {
+      const cur = byCode.get(r.race_code);
+      if (!cur) byCode.set(r.race_code, { code: r.race_code, setup: r.ev, at: Date.parse(r.created_at) });
+      else cur.at = Date.parse(r.created_at);
+    }
+    return [...byCode.values()].sort((a, b) => b.at - a.at);
   }
 
   // One row per runner, for querying race history in Postgres.

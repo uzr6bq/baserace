@@ -115,3 +115,7 @@ tfoot td { font-weight: 700; }
 .sheet > div { display: flex; flex-direction: column; gap: 10px; }
 .bigcode { font-size: 3.4rem; font-weight: 800; letter-spacing: .2em; text-align: center; margin: 4px 0; color: var(--field); }
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--ink); color: white; padding: 10px 16px; border-radius: 99px; z-index: 20; }
+.past-row { display: flex; gap: 8px; align-items: stretch; background: white; border: 1px solid #e4e0d4; border-radius: 14px; }
+.past-open { flex: 1; display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 12px 14px; background: transparent; }
+.past-open small { color: var(--muted); }
+.past-row > .small { margin: 8px; align-self: center; }

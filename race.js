@@ -141,19 +141,32 @@ export function resultRows(code, heat) {
   return rows;
 }
 
-export function toCsv(code, heats) {
-  const head = ['race_code', 'heat', 'team', 'start_base', 'order', 'player', 'split_seconds', 'team_total_seconds', 'won'];
-  const lines = [head.join(',')];
+export const CSV_HEAD = ['race_date', 'race_name', 'race_code', 'heat', 'team', 'start_base', 'order', 'player',
+  'split_seconds', 'team_total_seconds', 'won'].join(',');
+
+// meta: {date: ms, title: string}
+export function csvLines(code, heats, meta = {}) {
+  const date = meta.date ? localDate(meta.date) : '';
+  const lines = [];
   heats.forEach((h, hi) => {
     if (!h.ready) return;
     for (const t of h.teams) for (const r of t.runners) {
-      lines.push([code, hi + 1, t.name, t.baseName, r.order, r.name,
+      lines.push([date, meta.title || '', code, hi + 1, t.name, t.baseName, r.order, r.name,
         r.split != null ? (r.split / 1000).toFixed(2) : '',
         t.total != null ? (t.total / 1000).toFixed(2) : '',
         h.winner === t.index ? 'yes' : 'no'].map(csvCell).join(','));
     }
   });
-  return lines.join('\n');
+  return lines;
+}
+
+export function localDate(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function toCsv(code, heats, meta = {}) {
+  return [CSV_HEAD, ...csvLines(code, heats, meta)].join('\n');
 }
 
 function csvCell(v) {
