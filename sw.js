@@ -1,5 +1,5 @@
 // Offline cache so the app opens instantly at the field. Bump VERSION on each deploy.
-const VERSION = 'baserace-v12';
+const VERSION = 'baserace-v13';
 const CORE = ['./', 'index.html', 'styles.css', 'app.js', 'race.js', 'sync.js', 'config.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
