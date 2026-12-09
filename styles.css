@@ -119,3 +119,11 @@ tfoot td { font-weight: 700; }
 .past-open { flex: 1; display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 12px 14px; background: transparent; }
 .past-open small { color: var(--muted); }
 .past-row > .small { margin: 8px; align-self: center; }
+.judge.compact { padding: 12px 14px; gap: 6px; }
+.judge.compact .judge-head h2 { font-size: 1.2rem; }
+.judge.compact .runner { flex-direction: row; align-items: baseline; gap: 8px; }
+.judge.compact .runner b { font-size: 1.5rem; }
+.judge.compact .runner-clock { font-size: 1.3rem; }
+.judge.compact .cross { min-height: 96px; }
+.judge.compact .cross span { font-size: 1.6rem; }
+.judge.compact .alldone { font-size: 1.2rem; }

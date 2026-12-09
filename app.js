@@ -8,6 +8,7 @@ const $app = document.getElementById('app');
 const ROLES = {
   home: { base: 0, label: 'Home plate judge' },
   second: { base: 1, label: '2nd base judge' },
+  both: { base: 'both', label: 'Solo coach · both bases' },
   board: { base: null, label: 'Scoreboard only' },
 };
 
@@ -19,7 +20,7 @@ const S = {
   race: null,
   sheet: null,          // open bottom sheet name
   editing: false,
-  lastTap: 0,
+  lastTap: {},         // per team, to ignore accidental double taps
   savedHeats: new Set(),
 };
 
@@ -306,6 +307,8 @@ function viewRole() {
     h('h2', {}, 'Where are you standing?'),
     h('button', { class: 'big role-btn', onclick: () => pick('home') }, h('b', {}, 'Home plate'), h('small', {}, desc(0))),
     h('button', { class: 'big role-btn', onclick: () => pick('second') }, h('b', {}, '2nd base'), h('small', {}, desc(1))),
+    h('button', { class: 'big role-btn', onclick: () => pick('both') }, h('b', {}, 'Both bases (solo coach)'),
+      h('small', {}, 'One phone, a SAFE button for each team.')),
     h('button', { class: 'big ghost', onclick: () => pick('board') }, 'Just watch the scoreboard'),
   );
 }
@@ -342,7 +345,10 @@ function viewRace() {
   if (heat.winner != null) main.append(winnerBanner(heat));
 
   const myBase = role.base;
-  if (myBase != null) {
+  if (myBase === 'both') {
+    // One coach judging both bases: a SAFE button for each team.
+    [0, 1].map((b) => teamForBase(heat, b)).forEach((t) => main.append(judgeCard(heat, t, t.startBase, true)));
+  } else if (myBase != null) {
     const mine = teamForBase(heat, myBase);
     const other = heat.teams.find((t) => t !== mine);
     main.append(judgeCard(heat, mine, myBase));
@@ -364,8 +370,8 @@ function teamLineup(t) {
     h('ol', {}, ...t.runners.map((r) => h('li', {}, r.name))));
 }
 
-function judgeCard(heat, t, base) {
-  const card = h('section', { class: 'judge t' + t.index });
+function judgeCard(heat, t, base, compact) {
+  const card = h('section', { class: 'judge t' + t.index + (compact ? ' compact' : '') });
   card.append(h('div', { class: 'judge-head' }, h('h2', {}, t.name), h('span', {}, `${t.doneCount} of ${t.runners.length} home`)));
   if (heat.phase === 'countdown') {
     card.append(h('p', { class: 'up' }, 'First runner: ', h('b', {}, t.runners[0].name)));
@@ -395,8 +401,8 @@ function judgeCard(heat, t, base) {
 
 function tapCross(t) {
   const now = sync.now();
-  if (now - S.lastTap < 700) return;   // ignore double taps
-  S.lastTap = now;
+  if (now - (S.lastTap[t.index] || 0) < 700) return;   // ignore double taps
+  S.lastTap[t.index] = now;
   buzz(50);
   send({ type: 'cross', team: t.index, at: now, t: now });
 }
@@ -525,6 +531,9 @@ function sheetShare() {
     h('p', { class: 'bigcode' }, S.code),
     h('p', {}, 'They open BaseRace, tap Join a race, and type this code. Or send them the link, which opens straight into their judge spot.'),
     h('button', { class: 'big primary', onclick: share }, 'Send link'),
+    S.role !== 'both' ? h('button', { class: 'big', onclick: () => {
+      S.role = 'both'; store.set('br_role_' + S.code, 'both'); closeSheet();
+    } }, 'I’m the only coach (judge both bases)') : null,
     h('button', { class: 'big ghost', onclick: closeSheet }, 'Done'),
   );
 }
