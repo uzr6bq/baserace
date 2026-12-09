@@ -1,10 +1,12 @@
 // Offline cache so the app opens instantly at the field. Bump VERSION on each deploy.
-const VERSION = 'baserace-v8';
+const VERSION = 'baserace-v9';
 const CORE = ['./', 'index.html', 'styles.css', 'app.js', 'race.js', 'sync.js', 'config.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));
+  // cache:'reload' skips the browser's HTTP cache so a new version never caches stale files.
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(CORE.map((u) => new Request(u, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
@@ -25,7 +27,10 @@ self.addEventListener('fetch', (e) => {
       if (hit) return hit;
     }
     try {
-      const res = await fetch(e.request);
+      // App files: always check with the server (GitHub Pages caches for 10 minutes otherwise).
+      // (A navigation request can't be copied with options, so fetch its URL instead.)
+      const res = cdn ? await fetch(e.request)
+        : await fetch(e.request.mode === 'navigate' ? e.request.url : e.request, { cache: 'no-cache' });
       if (res.ok && (cdn || url.origin === location.origin)) cache.put(e.request, res.clone());
       return res;
     } catch (err) {

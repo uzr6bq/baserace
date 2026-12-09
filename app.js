@@ -637,5 +637,18 @@ function sheetRematch() {
 })();
 
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').then((reg) => {
+    // Look for a new version whenever the app comes back to the screen.
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  }).catch(() => {}));
+  // When a new version takes over, reload once to use it, but never mid-race.
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded) return;
+    const heat = S.race && S.race.current;
+    if (S.screen === 'race' && heat && (heat.phase === 'running' || heat.phase === 'countdown')) return;
+    reloaded = true;
+    location.reload();
+  });
 }
