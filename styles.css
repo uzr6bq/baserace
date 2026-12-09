@@ -131,3 +131,11 @@ tfoot td { font-weight: 700; }
 .past-row > .small.del { margin-left: 0; background: transparent; font-size: 1.2rem; }
 .past-row.muted { opacity: .6; }
 .recent.deleted { margin-top: 8px; }
+.segs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #e4e0d4; padding: 4px; border-radius: 14px; }
+.seg { padding: 12px; font-weight: 700; background: transparent; color: var(--muted); }
+.seg.on { background: white; color: var(--field); box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+.clock.idle { color: #b9b4a5; }
+.cross.go-btn { background: var(--go); color: white; }
+.cross.go-btn small { color: #e7ffe9; }
+.row.picked { border: 2px solid var(--field); }
+.row:disabled { opacity: .55; }

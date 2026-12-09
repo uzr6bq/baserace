@@ -147,6 +147,12 @@ setInterval(() => {
 function clockText(key) {
   const heat = S.race.current;
   if (!heat || !heat.ready) return '';
+  if (key === 'trial') {
+    const t = heat.teams[0];
+    if (t.current) return fmt(t.current.live);
+    const last = heat.lastAction && heat.lastAction.type === 'safe' ? t.runners[heat.lastAction.runner] : null;
+    return last && last.split != null ? fmt(last.split) : '0:00.00';
+  }
   if (key === 'race') {
     if (heat.phase === 'countdown') return String(Math.ceil(heat.countdown / 1000));
     const ends = heat.teams.map((t) => t.elapsed || 0);
@@ -207,10 +213,12 @@ function viewHome() {
 function viewSetup() {
   const prev = S.editing && S.race && S.race.setup;
   const last = store.get('br_last_setup', null);
-  const src = prev || last || {
+  const src = JSON.parse(JSON.stringify(prev || last || {
     title: '',
     teams: [{ name: 'Bananas', players: [] }, { name: 'Unicorns', players: [] }],
-  };
+  }));
+  while (src.teams.length < 2) src.teams.push({ name: 'Unicorns', players: [] });
+  let mode = S.editing ? (prev.mode || 'race') : (S.newMode || 'race');
   const title = h('input', { type: 'text', placeholder: 'e.g. Rookie Phillies practice', value: src.title || '' });
   const raceDate = h('input', { type: 'date', value: (prev && prev.raceDate) || localDate(Date.now()) });
   const teamInputs = src.teams.map((t, i) => {
@@ -225,22 +233,41 @@ function viewSetup() {
       for (let k = arr.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [arr[k], arr[j]] = [arr[j], arr[k]]; }
       players.value = arr.join('\n');
     } }, 'Shuffle order');
-    return { name, players, el: h('fieldset', { class: 'team t' + i },
-      h('legend', {}, `Team ${i + 1} · starts at ${BASES[i]}`),
+    const legend = h('legend', {}, '');
+    return { name, players, legend, el: h('fieldset', { class: 'team t' + i },
+      legend,
       h('label', {}, 'Team name', name),
       h('label', {}, 'Players ', count, players),
       shuffle,
     ) };
   });
+  const modeBtns = ['race', 'trial'].map((m) => h('button', { type: 'button', class: 'seg', onclick: () => { mode = m; applyMode(); } },
+    m === 'race' ? 'Team race' : 'Single player'));
+  const modeHelp = h('p', { class: 'note' });
+  const tip = h('p', { class: 'note' }, 'Tip: if the teams are uneven, list a player twice so both teams run the same number of laps.');
+  const applyMode = () => {
+    modeBtns.forEach((b, i) => b.classList.toggle('on', (i === 0) === (mode === 'race')));
+    teamInputs[1].el.style.display = mode === 'race' ? '' : 'none';
+    tip.style.display = mode === 'race' ? '' : 'none';
+    teamInputs[0].legend.textContent = mode === 'race' ? `Team 1 · starts at ${BASES[0]}` : 'Team · each kid runs alone from home plate';
+    teamInputs[1].legend.textContent = `Team 2 · starts at ${BASES[1]}`;
+    modeHelp.textContent = mode === 'race'
+      ? 'Two teams race at once: one from home plate, one from 2nd base.'
+      : 'One team. Each kid runs all the way around alone and gets ranked by time.';
+    if (btn) btn.textContent = S.editing ? 'Save teams' : mode === 'race' ? 'Create race' : 'Start time trial';
+  };
   const err = h('p', { class: 'error' });
   const save = async () => {
-    const teams = teamInputs.map((t, i) => ({
+    const teams = teamInputs.slice(0, mode === 'race' ? 2 : 1).map((t, i) => ({
       name: t.name.value.trim() || (i === 0 ? 'Team 1' : 'Team 2'),
       players: t.players.value.split('\n').map((x) => x.trim()).filter(Boolean),
     }));
     if (teams.some((t) => t.players.length === 0)) { err.textContent = 'Each team needs at least one player.'; return; }
-    const setup = { type: 'setup', title: title.value.trim(), raceDate: raceDate.value || localDate(Date.now()), teams };
-    store.set('br_last_setup', { title: setup.title, teams });
+    const setup = { type: 'setup', mode, title: title.value.trim(), raceDate: raceDate.value || localDate(Date.now()), teams };
+    // Remember the teams for next time (keep team 2 even when running a time trial).
+    const keep = teamInputs.map((t, i) => teams[i] || { name: t.name.value.trim(), players: t.players.value.split('\n').map((x) => x.trim()).filter(Boolean) });
+    store.set('br_last_setup', { title: setup.title, teams: keep });
+    S.newMode = mode;
     if (S.editing && S.code) {
       await send(setup);
       S.editing = false; S.screen = 'race'; render();
@@ -254,7 +281,7 @@ function viewSetup() {
       store.set('br_role_' + code, 'home');
       await send(setup);
       rememberRace(code, setup.title);
-      S.sheet = 'share';
+      S.sheet = mode === 'race' ? 'share' : null;
       render();
     } catch (e) {
       console.error(e);
@@ -263,12 +290,15 @@ function viewSetup() {
     }
   };
   const btn = h('button', { class: 'big primary', onclick: save }, S.editing ? 'Save teams' : 'Create race');
+  setTimeout(applyMode);
   return h('main', { class: 'screen setup' },
     header(S.editing ? 'Edit teams' : 'New race', () => { S.screen = S.editing ? 'race' : 'home'; S.editing = false; render(); }),
+    S.editing ? null : h('div', { class: 'segs' }, ...modeBtns),
+    S.editing ? null : modeHelp,
     h('label', {}, 'Race name (optional)', title),
     h('label', {}, 'Race date', raceDate),
     ...teamInputs.map((t) => t.el),
-    h('p', { class: 'note' }, 'Tip: if the teams are uneven, list a player twice so both teams run the same number of laps.'),
+    tip,
     err, btn,
   );
 }
@@ -303,6 +333,14 @@ function viewRole() {
     const t = teamForBase(heat, base);
     return `You tap when each ${t.name} runner gets back to ${BASES[base]}.`;
   };
+  if (setup && setup.mode === 'trial') {
+    return h('main', { class: 'screen role' },
+      header('Time trial ' + S.code, () => { S.screen = 'home'; render(); }),
+      h('p', { class: 'matchup' }, setup.teams[0].name, h('span', {}, ' · single player')),
+      h('button', { class: 'big primary', onclick: () => pick('home') }, 'Run the stopwatch'),
+      h('button', { class: 'big ghost', onclick: () => pick('board') }, 'Just watch the leaderboard'),
+    );
+  }
   return h('main', { class: 'screen role' },
     header('Race ' + S.code, () => { S.screen = 'home'; render(); }),
     setup ? h('p', { class: 'matchup' }, setup.teams[0].name, h('span', {}, ' vs '), setup.teams[1].name) : h('p', {}, 'Waiting for the race to load…'),
@@ -321,7 +359,8 @@ function viewRace() {
   const role = ROLES[S.role] || ROLES.board;
   main.append(h('header', { class: 'bar' },
     h('button', { class: 'icon', 'aria-label': 'Menu', onclick: () => { S.sheet = 'menu'; render(); } }, '☰'),
-    h('h1', {}, h('span', { class: 'code' }, S.code), h('small', {}, role.label)),
+    h('h1', {}, h('span', { class: 'code' }, S.code),
+      h('small', {}, heat && heat.mode === 'trial' ? (S.role === 'board' ? 'Time trial · watching' : 'Time trial · stopwatch') : role.label)),
     h('span', { class: 'status', id: 'status' }),
   ));
   setTimeout(renderStatus);
@@ -330,6 +369,7 @@ function viewRace() {
     return main;
   }
 
+  if (heat.mode === 'trial') return viewTrial(main, heat);
   main.append(h('div', { class: 'clock ' + heat.phase, dataset: { clock: 'race' } }, clockText('race')));
   if (S.race.heats.length > 1) main.append(h('p', { class: 'heatno' }, `Heat ${S.race.heats.length}`));
 
@@ -364,6 +404,76 @@ function viewRace() {
     main.append(h('button', { class: 'big primary', onclick: () => { S.sheet = 'rematch'; render(); } }, 'Rematch'));
   }
   return main;
+}
+
+function viewTrial(main, heat) {
+  const t = heat.teams[0];
+  const canTap = S.role !== 'board';
+  if (S.race.heats.length > 1) main.append(h('p', { class: 'heatno' }, `Round ${S.race.heats.length}`));
+  main.append(h('div', { class: 'clock' + (t.current ? '' : ' idle'), dataset: { clock: 'trial' } }, clockText('trial')));
+  const card = h('section', { class: 'judge t0' });
+  // Coach can pick who runs next; default is the next kid in list order.
+  let next = t.runners.find((r) => r.index === S.trialNext && r.state === 'waiting') || t.next;
+  if (t.current) {
+    const r = t.current;
+    card.append(
+      h('p', { class: 'runner' }, h('small', {}, 'Running'), h('b', {}, r.name)),
+      canTap ? h('button', { class: 'cross', onpointerdown: (e) => { e.preventDefault(); trialTap('safe', r.index); } },
+        h('span', {}, 'SAFE at home'), h('small', {}, `Stop ${r.name}’s time`)) : null,
+      canTap ? h('button', { class: 'small ghost undo', onclick: () => {
+        const goEv = heat.lastAction && heat.lastAction.type === 'go' && heat.lastAction.runner === r.index ? heat.lastAction : null;
+        if (goEv) { send({ type: 'undo', target: goEv.id }); toast(`Cancelled ${r.name}’s run`); }
+      } }, '✕ False start, cancel this run') : null,
+    );
+  } else if (next) {
+    card.append(
+      h('p', { class: 'runner' }, h('small', {}, 'Up next'), h('b', {}, next.name)),
+      canTap ? h('button', { class: 'cross go-btn', onpointerdown: (e) => { e.preventDefault(); trialTap('go', next.index); } },
+        h('span', {}, 'GO!'), h('small', {}, `Start ${next.name}’s time`)) : null,
+    );
+  } else {
+    card.append(h('p', { class: 'alldone' }, 'Everyone has run!'));
+  }
+  if (canTap && heat.lastAction && !t.current && heat.lastAction.type === 'safe') {
+    const r = t.runners[heat.lastAction.runner];
+    card.append(h('button', { class: 'small ghost undo', onclick: () => {
+      send({ type: 'undo', target: heat.lastAction.id }); toast(`${r.name}’s clock is running again`);
+    } }, `↶ Undo ${r.name}’s finish (${fmt(r.split)})`));
+  }
+  main.append(card);
+
+  // Leaderboard
+  const medal = (k) => (k === 1 ? '🥇' : k === 2 ? '🥈' : k === 3 ? '🥉' : k);
+  main.append(h('section', { class: 'splits' },
+    h('h2', {}, 'Leaderboard'),
+    heat.ranked.length ? h('table', {},
+      h('tbody', {}, ...heat.ranked.map((r) => h('tr', { class: r.rank === 1 ? 'best' : '' },
+        h('td', {}, medal(r.rank)), h('td', {}, r.name), h('td', {}, fmt(r.split))))),
+      h('tfoot', {}, h('tr', {}, h('td', {}), h('td', {}, 'Average'), h('td', {}, fmt(t.avg))))) : h('p', { class: 'note' }, 'No times yet.'),
+  ));
+  const waiting = t.runners.filter((r) => r.state === 'waiting');
+  if (waiting.length) {
+    main.append(h('section', { class: 'splits' },
+      h('h2', {}, `Still to run (${waiting.length})`),
+      h('div', { class: 'recent' }, ...waiting.map((r) => h('button', {
+        class: 'row' + (next && r.index === next.index ? ' picked' : ''),
+        disabled: !canTap || !!t.current,
+        onclick: () => { S.trialNext = r.index; render(); },
+      }, h('span', {}, r.name), h('small', {}, next && r.index === next.index ? 'up next' : 'tap to run next'))))));
+  }
+  if (heat.phase === 'finished' && canTap) {
+    main.append(h('button', { class: 'big primary', onclick: () => { S.sheet = 'rematch'; render(); } }, 'New round'));
+  }
+  return main;
+}
+
+function trialTap(type, runner) {
+  const now = sync.now();
+  if (now - (S.lastTap.trial || 0) < 700) return;   // ignore double taps
+  S.lastTap.trial = now;
+  buzz(type === 'go' ? 80 : 50);
+  if (type === 'go') S.trialNext = null;
+  send({ type, runner, at: now, t: now });
 }
 
 function teamLineup(t) {
@@ -499,7 +609,7 @@ function viewPast() {
         (showDeleted ? 'Hide' : 'Show') + ` deleted races (${del.length})`),
       ...(showDeleted ? del.map((r) => h('div', { class: 'past-row muted' },
         h('div', { class: 'past-open' }, h('small', {}, prettyDay(r.day) + ' · ' + r.code + daysLeft(r)),
-          h('b', {}, (r.setup.teams || []).map((t) => t.name).join(' vs ')), r.setup.title ? h('span', {}, r.setup.title) : null),
+          h('b', {}, raceLabel(r.setup)), r.setup.title ? h('span', {}, r.setup.title) : null),
         h('button', { class: 'small', onclick: () => setDeleted(r, false) }, 'Restore'))) : []),
       ...(showDeleted ? [h('p', { class: 'note' }, `Deleted races are erased for good ${PURGE_DAYS} days after you delete them.`)] : []));
   };
@@ -519,14 +629,14 @@ function viewPast() {
         csvBtn.disabled = false;
       } }, 'CSV');
       const delBtn = h('button', { class: 'small del', 'aria-label': 'Delete race', onclick: async () => {
-        const name = st.teams.map((t) => t.name).join(' vs ') + (st.title ? ` (${st.title})` : '');
+        const name = raceLabel(st) + (st.title ? ` (${st.title})` : '');
         if (await confirmBox('Delete this race?', `${name}, ${prettyDay(r.day)}. It disappears from Past races and the all-races CSV. You can restore it from "Show deleted races" for ${PURGE_DAYS} days, then it's erased for good.`, 'Delete race'))
           setDeleted(r, true);
       } }, '🗑');
       return h('div', { class: 'past-row' },
         h('button', { class: 'past-open', onclick: () => openRace(r.code) },
           h('small', {}, prettyDay(r.day) + ' · ' + r.code),
-          h('b', {}, st.teams.map((t) => t.name).join(' vs ')),
+          h('b', {}, raceLabel(st)),
           st.title ? h('span', {}, st.title) : null),
         csvBtn, delBtn);
     }) : [h('p', { class: 'note' }, all.length ? 'No races match.' : 'No races yet.')]));
@@ -553,6 +663,12 @@ function viewPast() {
   })
     .catch(() => list.replaceChildren(h('p', { class: 'error' }, 'Could not load races. Check the connection.')));
   return main;
+}
+
+function raceLabel(st) {
+  const teams = (st && st.teams) || [];
+  if (st && st.mode === 'trial') return (teams[0] ? teams[0].name : 'Team') + ' · single player';
+  return teams.map((t) => t.name).join(' vs ');
 }
 
 function daysLeft(r) {
@@ -601,6 +717,7 @@ function sheetShare() {
 }
 function sheetMenu() {
   const heats = S.race ? S.race.heats : [];
+  const trial = !!(S.race && S.race.setup && S.race.setup.mode === 'trial');
   const csv = () => {
     const first = S.events.filter((e) => e.type === 'setup').sort((a, b) => a.t - b.t)[0];
     downloadCsv(toCsv(S.code, heats, { dateStr: S.race.setup && S.race.setup.raceDate, date: first && first.t,
@@ -608,12 +725,12 @@ function sheetMenu() {
   };
   return h('div', { class: 'menu' },
     h('h2', {}, 'Race ' + S.code),
-    h('button', { class: 'row', onclick: () => { S.sheet = 'share'; render(); } }, 'Invite the other judge'),
-    h('button', { class: 'row', onclick: () => { S.sheet = null; S.screen = 'role'; render(); } }, 'Change where I’m standing'),
+    trial ? null : h('button', { class: 'row', onclick: () => { S.sheet = 'share'; render(); } }, 'Invite the other judge'),
+    trial ? null : h('button', { class: 'row', onclick: () => { S.sheet = null; S.screen = 'role'; render(); } }, 'Change where I’m standing'),
     S.race && S.race.current && S.race.current.phase === 'setup'
       ? h('button', { class: 'row', onclick: () => { S.sheet = null; S.editing = true; S.screen = 'setup'; render(); } }, 'Edit teams') : null,
     S.race && S.race.current && S.race.current.goAt
-      ? h('button', { class: 'row', onclick: () => { S.sheet = 'rematch'; render(); } }, 'Rematch / restart') : null,
+      ? h('button', { class: 'row', onclick: () => { S.sheet = 'rematch'; render(); } }, trial ? 'New round' : 'Rematch / restart') : null,
     h('button', { class: 'row', onclick: csv }, 'Download splits (CSV)'),
     h('button', { class: 'row', onclick: () => { sync.close && sync.close(); location.href = location.pathname; } }, 'Leave race'),
     h('button', { class: 'big ghost', onclick: closeSheet }, 'Close'),
@@ -622,6 +739,13 @@ function sheetMenu() {
 function sheetRematch() {
   const heat = S.race.current;
   const go = (swap) => { send({ type: 'rematch', swap }); S.sheet = null; render(); };
+  if (heat.mode === 'trial') {
+    return h('div', {},
+      h('h2', {}, 'Start a new round?'),
+      h('p', {}, 'Everyone gets a fresh run. This round’s times stay in the CSV.'),
+      h('button', { class: 'big primary', onclick: () => go(false) }, 'New round'),
+      h('button', { class: 'big ghost', onclick: closeSheet }, 'Cancel'));
+  }
   return h('div', {},
     h('h2', {}, heat.phase === 'finished' ? 'Rematch' : 'Restart this race?'),
     heat.phase !== 'finished' ? h('p', { class: 'note warn' }, 'This race isn’t finished. Its times so far stay in the CSV.') : null,

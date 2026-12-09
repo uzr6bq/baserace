@@ -36,6 +36,8 @@ export function deriveRace(events, now) {
       if (!heat.goAt) { heat.goAt = e.goAt; heat.startId = e.id; }
     } else if (e.type === 'cross') {
       heat.crossEvents.push(e);
+    } else if (e.type === 'go' || e.type === 'safe') {
+      heat.trialEvents.push(e);
     } else if (e.type === 'undo') {
       heat.undone.add(e.target);
     }
@@ -48,12 +50,13 @@ export function deriveRace(events, now) {
 }
 
 function newHeat(id, swapped) {
-  return { id, swapped, setup: null, goAt: null, crossEvents: [], undone: new Set() };
+  return { id, swapped, setup: null, goAt: null, crossEvents: [], trialEvents: [], undone: new Set() };
 }
 
 function scoreHeat(h, now) {
   const setup = h.setup;
   if (!setup) return { id: h.id, ready: false };
+  if (setup.mode === 'trial') return scoreTrial(h, now);
   const teams = setup.teams.map((tm, ti) => {
     const startBase = h.swapped ? 1 - ti : ti;
     const players = tm.players.filter((p) => p.trim());
@@ -109,6 +112,44 @@ function scoreHeat(h, now) {
   };
 }
 
+// Single player time trial: one team, each kid runs alone from home plate.
+// Events: {type:'go', runner, at} starts a kid's clock, {type:'safe', runner, at} stops it.
+function scoreTrial(h, now) {
+  const tm = h.setup.teams[0];
+  const players = tm.players.filter((p) => p.trim());
+  const evs = h.trialEvents.filter((e) => !h.undone.has(e.id)).sort((a, b) => a.at - b.at);
+  const runners = players.map((name, i) => {
+    const mine = evs.filter((e) => e.runner === i);
+    const gos = mine.filter((e) => e.type === 'go');
+    const go = gos[gos.length - 1] || null;
+    const safe = go ? mine.find((e) => e.type === 'safe' && e.at > go.at) : null;
+    let state = 'waiting';
+    if (safe) state = 'done'; else if (go) state = 'running';
+    return {
+      order: i + 1, index: i, name, state,
+      startAt: go ? go.at : null, endAt: safe ? safe.at : null,
+      split: safe ? safe.at - go.at : null,
+      live: state === 'running' ? Math.max(0, now - go.at) : null,
+    };
+  });
+  const times = runners.filter((r) => r.split != null);
+  const ranked = [...times].sort((a, b) => a.split - b.split);
+  ranked.forEach((r, k) => { r.rank = k + 1; });
+  const current = runners.find((r) => r.state === 'running') || null;
+  const team = {
+    index: 0, name: tm.name || 'Team', startBase: 0, baseName: BASES[0], runners,
+    finished: players.length > 0 && times.length === players.length, total: null,
+    doneCount: times.length, current, next: runners.find((r) => r.state === 'waiting') || null,
+    avg: times.length ? times.reduce((a, r) => a + r.split, 0) / times.length : null,
+    best: ranked.length ? ranked[0].split : null,
+  };
+  const lastAction = evs.length ? evs[evs.length - 1] : null;
+  return {
+    id: h.id, ready: true, mode: 'trial', teams: [team], ranked, lastAction,
+    phase: team.finished && !current ? 'finished' : 'trial', winner: null, goAt: evs.length ? evs[0].at : null,
+  };
+}
+
 // Which team does a judge at `base` (0 = home, 1 = 2nd) record crossings for?
 export function teamForBase(heat, base) {
   return heat.teams.find((t) => t.startBase === base);
@@ -134,7 +175,7 @@ export function resultRows(code, heat) {
         race_code: code, heat_id: heat.id, team_index: t.index, team_name: t.name,
         start_base: t.baseName, runner_order: r.order, player: r.name, split_ms: Math.round(r.split),
         team_total_ms: t.total != null ? Math.round(t.total) : null,
-        won: heat.winner === t.index,
+        won: heat.mode === 'trial' ? r.rank === 1 : heat.winner === t.index,
       });
     }
   }
@@ -154,7 +195,7 @@ export function csvLines(code, heats, meta = {}) {
       lines.push([date, meta.title || '', code, hi + 1, t.name, t.baseName, r.order, r.name,
         r.split != null ? (r.split / 1000).toFixed(2) : '',
         t.total != null ? (t.total / 1000).toFixed(2) : '',
-        h.winner === t.index ? 'yes' : 'no'].map(csvCell).join(','));
+        (h.mode === 'trial' ? r.rank === 1 : h.winner === t.index) ? 'yes' : 'no'].map(csvCell).join(','));
     }
   });
   return lines;
