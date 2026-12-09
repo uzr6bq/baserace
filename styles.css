@@ -139,3 +139,7 @@ tfoot td { font-weight: 700; }
 .cross.go-btn small { color: #e7ffe9; }
 .row.picked { border: 2px solid var(--field); }
 .row:disabled { opacity: .55; }
+.foot { text-align: center; margin-top: 24px; padding-bottom: 12px; }
+.linkish { background: none; color: var(--muted); text-decoration: underline; font-size: .9rem; padding: 8px; }
+.about p { font-size: 1.05rem; line-height: 1.45; margin: 0; }
+a.mail { display: block; text-align: center; text-decoration: none; border-radius: 14px; word-break: break-all; }

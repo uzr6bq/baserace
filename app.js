@@ -168,7 +168,7 @@ function clockText(key) {
 // ---------- screens ----------
 function render() {
   $app.replaceChildren();
-  const view = { home: viewHome, setup: viewSetup, join: viewJoin, role: viewRole, race: viewRace, past: viewPast }[S.screen]();
+  const view = { about: viewAbout, home: viewHome, setup: viewSetup, join: viewJoin, role: viewRole, race: viewRace, past: viewPast }[S.screen]();
   $app.append(view);
   if (S.sheet) $app.append(viewSheet());
   keepAwake(S.screen === 'race');
@@ -207,6 +207,19 @@ function viewHome() {
       ...recent.map((r) => h('button', { class: 'row', onclick: () => openRace(r.code) },
         h('b', {}, r.code), h('span', {}, r.title || ''), h('small', {}, new Date(r.at).toLocaleDateString()))).slice(0, 3),
     ) : null,
+    h('footer', { class: 'foot' },
+      h('button', { class: 'linkish', onclick: () => { S.screen = 'about'; render(); } }, 'About BaseRace')),
+  );
+}
+
+const CONTACT_EMAIL = 'andrew@peachreebaseball.com';
+function viewAbout() {
+  return h('main', { class: 'screen about' },
+    header('About', () => { S.screen = 'home'; render(); }),
+    h('div', { class: 'hero' }, h('div', { class: 'diamond' }, '⚾'), h('h1', {}, 'BaseRace')),
+    h('p', {}, 'BaseRace was made by Andrew for kids’ baseball teams who love racing around the bases.'),
+    h('p', {}, 'If you have any questions, comments or suggestions, reach out to me at:'),
+    h('a', { class: 'big primary mail', href: 'mailto:' + CONTACT_EMAIL + '?subject=BaseRace' }, CONTACT_EMAIL),
   );
 }
 
