@@ -467,7 +467,8 @@ function viewPast() {
   const shown = () => races.filter((r) => raceMatches(r, search.value.trim()));
   const draw = () => {
     const rs = shown();
-    allBtn.textContent = `Download ${rs.length === races.length ? 'all' : rs.length} race${rs.length === 1 ? '' : 's'} (one CSV)`;
+    allBtn.textContent = rs.length === races.length ? 'Download all races (one CSV)'
+      : `Download these ${rs.length} race${rs.length === 1 ? '' : 's'} (one CSV)`;
     allBtn.disabled = !rs.length;
     list.replaceChildren(...(rs.length ? rs.map((r) => {
       const st = r.setup || { teams: [] };
