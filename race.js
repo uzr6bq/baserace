@@ -146,7 +146,7 @@ export const CSV_HEAD = ['race_date', 'race_name', 'race_code', 'heat', 'team', 
 
 // meta: {date: ms, title: string}
 export function csvLines(code, heats, meta = {}) {
-  const date = meta.date ? localDate(meta.date) : '';
+  const date = meta.dateStr || (meta.date ? localDate(meta.date) : '');
   const lines = [];
   heats.forEach((h, hi) => {
     if (!h.ready) return;
@@ -163,6 +163,12 @@ export function csvLines(code, heats, meta = {}) {
 export function localDate(ms) {
   const d = new Date(ms);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+// 'YYYY-MM-DD' -> Date at local midnight (avoids the UTC off-by-one-day problem).
+export function parseDay(str) {
+  const [y, m, d] = String(str).split('-').map(Number);
+  return new Date(y, m - 1, d);
 }
 
 export function toCsv(code, heats, meta = {}) {

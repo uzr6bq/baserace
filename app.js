@@ -1,5 +1,5 @@
 import { makeSync, newId } from './sync.js';
-import { deriveRace, teamForBase, fmt, resultRows, toCsv, csvLines, CSV_HEAD, localDate, BASES } from './race.js';
+import { deriveRace, teamForBase, fmt, resultRows, toCsv, csvLines, CSV_HEAD, localDate, parseDay, BASES } from './race.js';
 
 const cfg = window.BASERACE_CONFIG || {};
 const sync = makeSync(cfg);
@@ -212,6 +212,7 @@ function viewSetup() {
     teams: [{ name: 'Bananas', players: [] }, { name: 'Unicorns', players: [] }],
   };
   const title = h('input', { type: 'text', placeholder: 'e.g. Rookie Phillies practice', value: src.title || '' });
+  const raceDate = h('input', { type: 'date', value: (prev && prev.raceDate) || localDate(Date.now()) });
   const teamInputs = src.teams.map((t, i) => {
     const name = h('input', { type: 'text', value: t.name || '', placeholder: i === 0 ? 'Bananas' : 'Unicorns' });
     const players = h('textarea', { rows: 7, placeholder: 'One player per line, in running order' });
@@ -238,7 +239,7 @@ function viewSetup() {
       players: t.players.value.split('\n').map((x) => x.trim()).filter(Boolean),
     }));
     if (teams.some((t) => t.players.length === 0)) { err.textContent = 'Each team needs at least one player.'; return; }
-    const setup = { type: 'setup', title: title.value.trim(), teams };
+    const setup = { type: 'setup', title: title.value.trim(), raceDate: raceDate.value || localDate(Date.now()), teams };
     store.set('br_last_setup', { title: setup.title, teams });
     if (S.editing && S.code) {
       await send(setup);
@@ -265,6 +266,7 @@ function viewSetup() {
   return h('main', { class: 'screen setup' },
     header(S.editing ? 'Edit teams' : 'New race', () => { S.screen = S.editing ? 'race' : 'home'; S.editing = false; render(); }),
     h('label', {}, 'Race name (optional)', title),
+    h('label', {}, 'Race date', raceDate),
     ...teamInputs.map((t) => t.el),
     h('p', { class: 'note' }, 'Tip: if the teams are uneven, list a player twice so both teams run the same number of laps.'),
     err, btn,
@@ -453,14 +455,18 @@ function raceMatches(r, q) {
   if (!q) return true;
   const st = r.setup || {};
   const hay = [r.code, st.title, ...(st.teams || []).flatMap((t) => [t.name, ...(t.players || [])]),
-    new Date(r.at).toLocaleDateString()].join(' ').toLowerCase();
+    r.day, prettyDay(r.day)].join(' ').toLowerCase();
   return q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
+}
+
+function prettyDay(day) {
+  return parseDay(day).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 async function raceCsvLines(r) {
   const evs = await sync.fetchEvents(r.code);
   const race = deriveRace(evs, sync.now());
-  return csvLines(r.code, race.heats, { date: r.at, title: r.setup && r.setup.title });
+  return csvLines(r.code, race.heats, { dateStr: r.day, title: r.setup && r.setup.title });
 }
 
 function viewPast() {
@@ -486,7 +492,7 @@ function viewPast() {
       } }, 'CSV');
       return h('div', { class: 'past-row' },
         h('button', { class: 'past-open', onclick: () => openRace(r.code) },
-          h('small', {}, new Date(r.at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) + ' · ' + r.code),
+          h('small', {}, prettyDay(r.day) + ' · ' + r.code),
           h('b', {}, st.teams.map((t) => t.name).join(' vs ')),
           st.title ? h('span', {}, st.title) : null),
         csvBtn);
@@ -506,7 +512,12 @@ function viewPast() {
     } catch { toast('Could not load every race. Check the connection.'); }
     draw();
   });
-  sync.listRaces().then((r) => { races = r; draw(); })
+  sync.listRaces().then((r) => {
+    // Use the race date picked at setup; older races fall back to the day they were created.
+    for (const x of r) x.day = (x.setup && x.setup.raceDate) || localDate(x.at);
+    races = r.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : b.at - a.at));
+    draw();
+  })
     .catch(() => list.replaceChildren(h('p', { class: 'error' }, 'Could not load races. Check the connection.')));
   return main;
 }
@@ -541,7 +552,8 @@ function sheetMenu() {
   const heats = S.race ? S.race.heats : [];
   const csv = () => {
     const first = S.events.filter((e) => e.type === 'setup').sort((a, b) => a.t - b.t)[0];
-    downloadCsv(toCsv(S.code, heats, { date: first && first.t, title: S.race.setup && S.race.setup.title }), `baserace_${S.code}.csv`);
+    downloadCsv(toCsv(S.code, heats, { dateStr: S.race.setup && S.race.setup.raceDate, date: first && first.t,
+      title: S.race.setup && S.race.setup.title }), `baserace_${S.code}.csv`);
   };
   return h('div', { class: 'menu' },
     h('h2', {}, 'Race ' + S.code),
